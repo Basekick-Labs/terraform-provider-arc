@@ -65,9 +65,12 @@ func (r *tieringResource) guard(ctx context.Context, diags *diag.Diagnostics) bo
 }
 
 func (r *tieringResource) put(ctx context.Context, m tieringModel, diags *diag.Diagnostics) bool {
-	err := r.data.client.PutTieringPolicy(ctx, m.Database.ValueString(), client.TieringPolicyInput{
-		HotOnly: m.HotOnly.ValueBool(), HotMaxAgeDays: int64Ptr(m.HotMaxAgeDays),
-	})
+	in := client.TieringPolicyInput{HotOnly: m.HotOnly.ValueBool(), HotMaxAgeDays: int64Ptr(m.HotMaxAgeDays)}
+	err := r.data.client.PutTieringPolicy(ctx, m.Database.ValueString(), in)
+	for attempt := 1; client.IsAmbiguous(err) && attempt < 3; attempt++ {
+		// PUT replaces the whole policy: sending it again is safe.
+		err = r.data.client.PutTieringPolicy(ctx, m.Database.ValueString(), in)
+	}
 	if client.IsNotFound(err) {
 		diags.AddError("Database not found",
 			fmt.Sprintf("Arc has no database %q on this node. Create it first (arc_database). On a local-storage cluster, point the provider at the primary writer.", m.Database.ValueString()))

@@ -72,8 +72,7 @@ func (d *serverDS) Schema(_ context.Context, _ datasource.SchemaRequest, resp *d
 }
 
 func (d *serverDS) Read(ctx context.Context, _ datasource.ReadRequest, resp *datasource.ReadResponse) {
-	if d.data == nil {
-		resp.Diagnostics.AddError("Provider not configured", "")
+	if !d.ready(ctx, &resp.Diagnostics) {
 		return
 	}
 	c := d.data.client
@@ -154,8 +153,7 @@ func (d *databasesDS) Schema(_ context.Context, _ datasource.SchemaRequest, resp
 }
 
 func (d *databasesDS) Read(ctx context.Context, _ datasource.ReadRequest, resp *datasource.ReadResponse) {
-	if d.data == nil {
-		resp.Diagnostics.AddError("Provider not configured", "")
+	if !d.ready(ctx, &resp.Diagnostics) {
 		return
 	}
 	dbs, err := d.data.client.ListDatabases(ctx)
@@ -205,8 +203,7 @@ func (d *tokenDS) Schema(_ context.Context, _ datasource.SchemaRequest, resp *da
 }
 
 func (d *tokenDS) Read(ctx context.Context, req datasource.ReadRequest, resp *datasource.ReadResponse) {
-	if d.data == nil {
-		resp.Diagnostics.AddError("Provider not configured", "")
+	if !d.ready(ctx, &resp.Diagnostics) {
 		return
 	}
 	var m tokenDSModel
@@ -222,8 +219,11 @@ func (d *tokenDS) Read(ctx context.Context, req datasource.ReadRequest, resp *da
 	var found *client.TokenInfo
 	for i := range list {
 		if list[i].Name == m.Name.ValueString() && !list[i].NodeLocal {
+			if found != nil {
+				resp.Diagnostics.AddError("More than one token matches", "Arc lists more than one cluster token named "+strconv.Quote(m.Name.ValueString())+".")
+				return
+			}
 			found = &list[i]
-			break
 		}
 	}
 	if found == nil {

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
@@ -44,8 +45,31 @@ type providerData struct {
 	authEnabled bool
 	// selfTokenID is the ID of the provider's own token (0 when auth is off).
 	selfTokenID int64
-	// cluster is the node's view at configure time; nil fields in standalone.
-	cluster *client.ClusterStatus
+	// cluster is the node's latest view of the cluster; read and replaced
+	// concurrently by resources, so only through getCluster/setCluster.
+	clusterMu sync.Mutex
+	cluster   *client.ClusterStatus
+}
+
+func (d *providerData) getCluster() *client.ClusterStatus {
+	d.clusterMu.Lock()
+	defer d.clusterMu.Unlock()
+	return d.cluster
+}
+
+func (d *providerData) setCluster(cs *client.ClusterStatus) {
+	d.clusterMu.Lock()
+	defer d.clusterMu.Unlock()
+	d.cluster = cs
+}
+
+// refreshCluster re-reads the cluster status, keeping the old one on error.
+func (d *providerData) refreshCluster(ctx context.Context) *client.ClusterStatus {
+	if fresh, err := d.client.Cluster(ctx); err == nil {
+		d.setCluster(fresh)
+		return fresh
+	}
+	return d.getCluster()
 }
 
 func (p *arcProvider) Metadata(_ context.Context, _ provider.MetadataRequest, resp *provider.MetadataResponse) {
@@ -174,7 +198,7 @@ func (p *arcProvider) Configure(ctx context.Context, req provider.ConfigureReque
 		resp.Diagnostics.AddError("Cannot read the Arc cluster status", err.Error())
 		return
 	}
-	data.cluster = cs
+	data.setCluster(cs)
 	if cs.IsCluster() {
 		if cs.LocalNodeID == "" {
 			resp.Diagnostics.AddError("Cannot identify the Arc node", "GET /api/v1/cluster did not report local_node_id.")

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"time"
 )
 
 // Health is GET /health.
@@ -25,8 +26,17 @@ type Health struct {
 // Health reads /health (public).
 func (c *Client) Health(ctx context.Context) (*Health, error) {
 	var h Health
-	if _, err := c.do(ctx, request{method: http.MethodGet, path: "/health"}, &h); err != nil {
+	sent := time.Now()
+	resp, err := c.do(ctx, request{method: http.MethodGet, path: "/health"}, &h)
+	if err != nil {
 		return nil, err
+	}
+	if d, perr := http.ParseTime(resp.header.Get("Date")); perr == nil {
+		// Server time minus local time, taken at the request's midpoint.
+		mid := sent.Add(time.Since(sent) / 2)
+		c.clockMu.Lock()
+		c.clockOffset, c.clockKnown = d.Sub(mid), true
+		c.clockMu.Unlock()
 	}
 	if h.Status == "" {
 		return nil, fmt.Errorf("%s/health did not answer like Arc (no status field)", c.Endpoint())
@@ -206,4 +216,30 @@ func (c *Client) DeleteConfig(ctx context.Context) (*DeleteConfig, error) {
 		return nil, err
 	}
 	return &d, nil
+}
+
+// ServerClockOffset is Arc's clock minus this host's, measured at the last
+// /health call; ok is false before any measurement.
+func (c *Client) ServerClockOffset() (time.Duration, bool) {
+	c.clockMu.Lock()
+	defer c.clockMu.Unlock()
+	return c.clockOffset, c.clockKnown
+}
+
+// PrimaryWriter is the local-storage cluster's primary writer: Arc 27.01
+// reports primary_writer_id; Arc 26.09 only marks the node's writer_state.
+// "" on a shared-storage cluster, where there is no primary.
+func (s *ClusterStatus) PrimaryWriter() string {
+	if s == nil {
+		return ""
+	}
+	if s.PrimaryWriterID != "" {
+		return s.PrimaryWriterID
+	}
+	for _, n := range s.Nodes {
+		if n.WriterState == "primary" {
+			return n.ID
+		}
+	}
+	return ""
 }

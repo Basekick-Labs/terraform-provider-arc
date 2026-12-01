@@ -48,6 +48,14 @@ type Client struct {
 
 	pinMu  sync.Mutex
 	pinned string // node ID recorded at configure time ("" = standalone)
+
+	clockMu     sync.Mutex
+	clockOffset time.Duration
+	clockKnown  bool
+
+	// longHTTP has no per-request timeout: for operations bounded by their
+	// own context (a database delete can outlast request_timeout).
+	longHTTP *http.Client
 }
 
 // New builds a Client.
@@ -95,6 +103,10 @@ func New(cfg Config) (*Client, error) {
 			// wherever the server points.
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
+		longHTTP: &http.Client{
+			Transport:     tr,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		},
 		userAgent:          cfg.UserAgent,
 		consistencyTimeout: cfg.ConsistencyTimeout,
 	}, nil
@@ -117,6 +129,8 @@ type request struct {
 	mutating bool
 	// noRetry skips the retry of refusals that committed nothing.
 	noRetry bool
+	// long requests are bounded by their context, not request_timeout.
+	long bool
 }
 
 // response is a decoded successful answer.
@@ -169,7 +183,13 @@ func (c *Client) do(ctx context.Context, r request, out any) (*response, error) 
 // once sends r a single time and classifies the outcome.
 func (c *Client) once(ctx context.Context, r request) (*response, error) {
 	u := *c.base
-	u.Path = c.base.Path + r.path
+	// r.path is already escaped: keep it as the raw form, and give Path the
+	// decoded form so the two agree (url.URL then sends RawPath as is).
+	unescaped, err := url.PathUnescape(r.path)
+	if err != nil {
+		return nil, fmt.Errorf("invalid request path %q: %w", r.path, err)
+	}
+	u.Path = c.base.Path + unescaped
 	u.RawPath = c.base.EscapedPath() + r.path
 	if len(r.query) > 0 {
 		u.RawQuery = r.query.Encode()
@@ -198,7 +218,11 @@ func (c *Client) once(ctx context.Context, r request) (*response, error) {
 	if c.userAgent != "" {
 		req.Header.Set("User-Agent", c.userAgent)
 	}
-	hr, err := c.http.Do(req)
+	hc := c.http
+	if r.long {
+		hc = c.longHTTP
+	}
+	hr, err := hc.Do(req)
 	if err != nil {
 		if r.mutating && sent.Load() {
 			return nil, &AmbiguousError{Method: r.method, Path: r.path, Err: err}

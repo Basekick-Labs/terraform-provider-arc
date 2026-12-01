@@ -2,8 +2,10 @@ package provider
 
 import (
 	"fmt"
+	"net/http"
 	"os"
 	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-framework/providerserver"
@@ -414,5 +416,49 @@ func pairID(res, a, b string) resource.ImportStateIdFunc {
 			return "", fmt.Errorf("%s not in state", res)
 		}
 		return rs.Primary.Attributes[a] + "/" + rs.Primary.Attributes[b], nil
+	}
+}
+
+func TestAccTokenRevokedIsReplaced(t *testing.T) {
+	tok := name("tfacc-revoked-")
+	cfg := providerBlock + fmt.Sprintf(`
+resource "arc_token" "t" {
+  name        = %q
+  permissions = ["read"]
+}`, tok)
+	var firstID string
+	resource.Test(t, resource.TestCase{
+		PreCheck:                 func() { preCheck(t) },
+		ProtoV6ProviderFactories: protoV6,
+		Steps: []resource.TestStep{
+			{Config: cfg, Check: captureAttr("arc_token.t", "id", &firstID)},
+			{
+				// Revoke it behind Terraform's back: the next apply must
+				// replace it, since a revoke cannot be undone.
+				PreConfig: func() { revokeToken(t, firstID) },
+				Config:    cfg,
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("arc_token.t", "enabled", "true"),
+					checkAttrDiffers("arc_token.t", "id", &firstID),
+				),
+			},
+		},
+	})
+}
+
+func revokeToken(t *testing.T, id string) {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodPost, strings.TrimRight(os.Getenv("ARC_ENDPOINT"), "/")+"/api/v1/auth/tokens/"+id+"/revoke", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+os.Getenv("ARC_TOKEN"))
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("revoke answered %d", resp.StatusCode)
 	}
 }

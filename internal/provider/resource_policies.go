@@ -28,37 +28,52 @@ func (b *base) schedulerWarning(diags *diag.Diagnostics, active bool, what strin
 	if !active {
 		return
 	}
-	if cs := b.data.cluster; cs.IsCluster() {
-		return // a cluster is licensed
+	if cs := b.data.getCluster(); cs.IsCluster() {
+		return // a cluster runs only with a valid license
 	}
-	if h, err := b.data.client.Health(context.Background()); err == nil && h.License == nil {
+	// The schedulers need a valid license; /health reports a configured one
+	// even when it has expired or failed.
+	if h, err := b.data.client.Health(context.Background()); err == nil && (h.License == nil || !licenseUsable(h.License.Status)) {
 		diags.AddWarning(what+" will not run on its own on this Arc",
 			"Arc stores the policy, but its scheduler needs an Arc Enterprise license; without one it runs only when executed manually through the API.")
 	}
 }
 
+// licenseUsable reports a /health license status under which Arc's
+// schedulers run.
+func licenseUsable(status string) bool {
+	switch strings.ToLower(status) {
+	case "active", "grace_period":
+		return true
+	}
+	return false
+}
+
 // createByName runs a create for a resource whose name is unique in Arc and
 // resolves an unknown outcome by looking the name up. create returns the
-// object (or nil when Arc accepted it without one); find looks it up.
+// object (or nil when Arc accepted it without one); find looks it up, with
+// since set when only an object created by this attempt may match.
 func createByName[T any](diags *diag.Diagnostics, what, importHint string,
-	create func() (*T, error), find func(start time.Time) (*T, error)) *T {
+	create func() (*T, error), find func(since *time.Time) (*T, error)) *T {
 	start := time.Now()
 	obj, err := create()
 	ambiguous := false
 	for attempt := 1; err != nil; attempt++ {
 		switch {
 		case client.IsAmbiguous(err) && attempt < 4:
+			// The name is unique: re-sending cannot duplicate it, and a
+			// "name taken" answer then means the earlier attempt landed.
 			ambiguous = true
 			obj, err = create()
 		case client.IsAlreadyExists(err) && ambiguous, client.IsAmbiguous(err):
-			found, ferr := find(start)
+			found, ferr := find(&start)
 			if ferr != nil || found == nil {
 				ambiguousCreate(diags, what, "the list endpoint", err)
 				return nil
 			}
 			return found
 		case client.IsAlreadyExists(err):
-			existsError(diags, strings.ToUpper(what[:1])+what[1:]+" already exists", importHint, err)
+			existsError(diags, strings.ToUpper(what[:1])+what[1:], importHint, err)
 			return nil
 		default:
 			errorDiag(diags, "Creating the "+what+" failed", err)
@@ -68,8 +83,9 @@ func createByName[T any](diags *diag.Diagnostics, what, importHint string,
 	if obj != nil {
 		return obj
 	}
-	// Committed but not applied on this node yet (Arc answered 202).
-	found, ferr := find(start)
+	// Committed but not applied on this node yet (Arc answered 202): the
+	// name alone identifies it.
+	found, ferr := find(nil)
 	if ferr != nil || found == nil {
 		diags.AddError("The "+what+" was created but is not visible yet",
 			fmt.Sprintf("Arc accepted the create but the node has not applied it within the consistency timeout. Import it once it shows up. (%v)", ferr))
@@ -201,9 +217,11 @@ func (r *retentionResource) Create(ctx context.Context, req resource.CreateReque
 			p, err := c.CreateRetentionPolicy(ctx, in)
 			return p, client.FeatureError(err, "Retention policies", "retention.enabled = true")
 		},
-		func(start time.Time) (*client.RetentionPolicy, error) {
+		func(since *time.Time) (*client.RetentionPolicy, error) {
 			return pollFind(ctx, c, func() ([]client.RetentionPolicy, error) { return c.ListRetentionPolicies(ctx) },
-				func(p *client.RetentionPolicy) bool { return p.Name == in.Name && createdSince(p.CreatedAt, start) })
+				func(p *client.RetentionPolicy) bool {
+					return p.Name == in.Name && (since == nil || createdSince(c, p.CreatedAt, *since))
+				})
 		})
 	if p == nil {
 		return
@@ -430,9 +448,11 @@ func (r *cqResource) Create(ctx context.Context, req resource.CreateRequest, res
 			q, err := c.CreateContinuousQuery(ctx, in)
 			return q, client.FeatureError(err, "Continuous queries", cqFeature)
 		},
-		func(start time.Time) (*client.ContinuousQuery, error) {
+		func(since *time.Time) (*client.ContinuousQuery, error) {
 			return pollFind(ctx, c, func() ([]client.ContinuousQuery, error) { return c.ListContinuousQueries(ctx) },
-				func(q *client.ContinuousQuery) bool { return q.Name == in.Name && createdSince(q.CreatedAt, start) })
+				func(q *client.ContinuousQuery) bool {
+					return q.Name == in.Name && (since == nil || createdSince(c, q.CreatedAt, *since))
+				})
 		})
 	if q == nil {
 		return
