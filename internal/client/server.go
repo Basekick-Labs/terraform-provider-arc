@@ -150,10 +150,14 @@ func (c *Client) Cluster(ctx context.Context) (*ClusterStatus, error) {
 
 // LocalNode is the part of /api/v1/cluster/local the pin check reads.
 type LocalNode struct {
-	Enabled *bool  `json:"enabled"`
-	ID      string `json:"id"`
-	Role    string `json:"role"`
+	Enabled     *bool  `json:"enabled"`
+	ID          string `json:"id"`
+	Role        string `json:"role"`
+	WriterState string `json:"writer_state"`
 }
+
+// LocalNode reads /api/v1/cluster/local.
+func (c *Client) LocalNode(ctx context.Context) (*LocalNode, error) { return c.localNode(ctx) }
 
 func (c *Client) localNode(ctx context.Context) (*LocalNode, error) {
 	var n LocalNode

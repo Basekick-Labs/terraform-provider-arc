@@ -9,8 +9,10 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
@@ -166,4 +168,73 @@ func tokenValueWorks(res string) resource.TestCheckFunc {
 		}
 		return nil
 	}
+}
+
+// failingListProxy forwards to Arc but, while failList is set, answers 500
+// to GET /api/v1/auth/tokens: the token create succeeds, the lookup of its
+// ID does not.
+type failingListProxy struct {
+	failList atomic.Bool
+	srv      *httptest.Server
+}
+
+func newFailingListProxy(t *testing.T) *failingListProxy {
+	t.Helper()
+	target, err := url.Parse(os.Getenv("ARC_ENDPOINT"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rp := httputil.NewSingleHostReverseProxy(target)
+	p := &failingListProxy{}
+	p.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if p.failList.Load() && r.Method == http.MethodGet && strings.TrimRight(r.URL.Path, "/") == "/api/v1/auth/tokens" {
+			http.Error(w, `{"error":"proxy: list failed"}`, http.StatusInternalServerError)
+			return
+		}
+		rp.ServeHTTP(w, r)
+	}))
+	t.Cleanup(p.srv.Close)
+	return p
+}
+
+func TestAccTokenIDLookupFailureKeepsSecret(t *testing.T) {
+	preCheck(t)
+	proxy := newFailingListProxy(t)
+	cfg := fmt.Sprintf(`
+provider "arc" {
+  endpoint = %q
+}
+resource "arc_token" "t" {
+  name        = %q
+  permissions = ["read"]
+}`, proxy.srv.URL, name("tfacc-nullid-"))
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: protoV6,
+		Steps: []resource.TestStep{
+			{
+				// Created, but its ID cannot be looked up: the error names
+				// it, and the token and its secret stay in state.
+				PreConfig:   func() { proxy.failList.Store(true) },
+				Config:      cfg,
+				ExpectError: regexp.MustCompile(`finding its ID failed`),
+			},
+			{
+				// The lookup still fails on refresh: an error, not a
+				// silent removal of the token (and its secret) from state.
+				PreConfig:   func() { proxy.failList.Store(true) },
+				Config:      cfg,
+				ExpectError: regexp.MustCompile(`Looking up the token by name failed`),
+			},
+			{
+				// Lookups work again: the run settles, and the token in
+				// state authenticates.
+				PreConfig: func() { proxy.failList.Store(false) },
+				Config:    cfg,
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttrSet("arc_token.t", "id"),
+					tokenValueWorks("arc_token.t"),
+				),
+			},
+		},
+	})
 }
