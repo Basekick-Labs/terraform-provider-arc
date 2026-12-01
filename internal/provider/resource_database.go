@@ -51,8 +51,8 @@ func (r *databaseResource) Metadata(_ context.Context, req resource.MetadataRequ
 func (r *databaseResource) Schema(ctx context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "An Arc database. Destroying it deletes **all of its data**, so the provider refuses unless `force_destroy = true`.\n\n" +
-			"Arc's server must also allow deletes (`delete.enabled = true`). On a local-storage cluster, point the provider at the primary writer: " +
-			"a database with no data yet exists only there.",
+			"Arc's server must also allow deletes (`delete.enabled = true`). On a cluster with a designated primary writer (local storage, or a single-writer shared bucket), " +
+			"point the provider at the primary writer.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Computed:            true,
@@ -95,9 +95,10 @@ func (r *databaseResource) databaseNodeCheck(ctx context.Context, diags *diag.Di
 	primary := cs.PrimaryWriter()
 	if primary != "" && primary != cs.LocalNodeID {
 		diags.AddError("Not the primary writer",
-			fmt.Sprintf("This is a local-storage Arc cluster and the provider talks to node %q, but the primary writer is %q. "+
-				"Databases are created on, and until they hold data only visible on, the primary writer. Point endpoint at the primary writer.",
-				cs.LocalNodeID, primary))
+			fmt.Sprintf("This Arc cluster has a designated primary writer (%q), and the provider talks to node %q. "+
+				"On such a cluster database operations belong on the primary writer: with local storage, a database holds no data yet exists only there. "+
+				"Point endpoint at the primary writer.",
+				primary, cs.LocalNodeID))
 		return false
 	}
 	return true

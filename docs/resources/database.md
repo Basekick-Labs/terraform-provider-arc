@@ -4,14 +4,14 @@ page_title: "arc_database Resource - arc"
 subcategory: ""
 description: |-
   An Arc database. Destroying it deletes all of its data, so the provider refuses unless force_destroy = true.
-  Arc's server must also allow deletes (delete.enabled = true). On a local-storage cluster, point the provider at the primary writer: a database with no data yet exists only there.
+  Arc's server must also allow deletes (delete.enabled = true). On a cluster with a designated primary writer (local storage, or a single-writer shared bucket), point the provider at the primary writer.
 ---
 
 # arc_database (Resource)
 
 An Arc database. Destroying it deletes **all of its data**, so the provider refuses unless `force_destroy = true`.
 
-Arc's server must also allow deletes (`delete.enabled = true`). On a local-storage cluster, point the provider at the primary writer: a database with no data yet exists only there.
+Arc's server must also allow deletes (`delete.enabled = true`). On a cluster with a designated primary writer (local storage, or a single-writer shared bucket), point the provider at the primary writer.
 
 ## Example Usage
 
