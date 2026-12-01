@@ -174,6 +174,8 @@ resource "arc_token" "t" {
 			// Adding triggers where there were none (as after an import)
 			// must not rotate the secret clients are using.
 			{Config: withTriggers, Check: checkAttrEquals("arc_token.t", "value", &secret)},
+			// Nor does removing them all.
+			{Config: without, Check: checkAttrEquals("arc_token.t", "value", &secret)},
 		},
 	})
 }

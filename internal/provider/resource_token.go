@@ -90,7 +90,7 @@ func (r *tokenResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 			"rotation_triggers": schema.MapAttribute{
 				Optional:            true,
 				ElementType:         types.StringType,
-				MarkdownDescription: "Arbitrary values; changing any of them rotates the secret (the token keeps its ID). Adding triggers to a token that had none, for example after an import, does not rotate it.",
+				MarkdownDescription: "Arbitrary values; changing any of them rotates the secret (the token keeps its ID). Adding triggers to a token that had none, for example after an import, or removing them all, does not rotate it.",
 			},
 			"value": schema.StringAttribute{
 				Computed:            true,
@@ -469,11 +469,16 @@ func (r *tokenResource) ImportState(ctx context.Context, req resource.ImportStat
 }
 
 // rotationRequested reports a change to rotation_triggers that asks for a
-// new secret. Setting triggers where there were none (a newly written
-// config, or the first apply after an import) does not rotate: that would
-// replace a secret clients may be using without anyone changing a value.
+// new secret: a value changed, added or removed while triggers remain.
+// Setting triggers where there were none (a newly written config, or the
+// first apply after an import), or removing them all, does not rotate: that
+// would replace a secret clients may be using without anyone changing a
+// value.
 func rotationRequested(plan, state types.Map) bool {
 	if state.IsNull() || len(state.Elements()) == 0 {
+		return false
+	}
+	if plan.IsNull() || plan.IsUnknown() || len(plan.Elements()) == 0 {
 		return false
 	}
 	return !plan.Equal(state)

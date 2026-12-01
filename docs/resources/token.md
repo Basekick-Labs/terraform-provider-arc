@@ -45,7 +45,7 @@ output "grafana_token" {
 
 - `description` (String)
 - `expires_at` (String) Expiry as an RFC 3339 timestamp. Arc cannot remove an expiry once set, so removing this replaces the token. Use a fixed time (or the `time_offset` resource), not `timestamp()`, which changes on every plan.
-- `rotation_triggers` (Map of String) Arbitrary values; changing any of them rotates the secret (the token keeps its ID). Adding triggers to a token that had none, for example after an import, does not rotate it.
+- `rotation_triggers` (Map of String) Arbitrary values; changing any of them rotates the secret (the token keeps its ID). Adding triggers to a token that had none, for example after an import, or removing them all, does not rotate it.
 
 ### Read-Only
 
