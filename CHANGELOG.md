@@ -1,3 +1,7 @@
+## Unreleased
+
+- `arc_token`: removing every `rotation_triggers` entry no longer rotates the secret (adding them to a token that had none already did not).
+
 ## 0.1.0 (December 1, 2026)
 
 First release.
