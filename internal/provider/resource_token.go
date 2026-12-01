@@ -89,7 +89,7 @@ func (r *tokenResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 			"rotation_triggers": schema.MapAttribute{
 				Optional:            true,
 				ElementType:         types.StringType,
-				MarkdownDescription: "Arbitrary values; changing any of them rotates the secret (the token keeps its ID).",
+				MarkdownDescription: "Arbitrary values; changing any of them rotates the secret (the token keeps its ID). Adding triggers to a token that had none, for example after an import, does not rotate it.",
 			},
 			"value": schema.StringAttribute{
 				Computed:            true,
@@ -148,7 +148,7 @@ func (r *tokenResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanR
 		sameInstant(plan.ExpiresAt.ValueString(), state.ExpiresAt.ValueString()) {
 		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("expires_at"), state.ExpiresAt)...)
 	}
-	if !plan.RotationTriggers.Equal(state.RotationTriggers) {
+	if rotationRequested(plan.RotationTriggers, state.RotationTriggers) {
 		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("value"), types.StringUnknown())...)
 	}
 	plan.Enabled = state.Enabled
@@ -339,7 +339,7 @@ func (r *tokenResource) Update(ctx context.Context, req resource.UpdateRequest, 
 	if newPerms == nil {
 		newPerms = []string{}
 	}
-	rotate := !plan.RotationTriggers.Equal(state.RotationTriggers)
+	rotate := rotationRequested(plan.RotationTriggers, state.RotationTriggers)
 	if id == r.data.selfTokenID {
 		if rotate {
 			resp.Diagnostics.AddError("Refusing to rotate the provider's own token",
@@ -452,6 +452,17 @@ func (r *tokenResource) ImportState(ctx context.Context, req resource.ImportStat
 		return
 	}
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), req.ID)...)
+}
+
+// rotationRequested reports a change to rotation_triggers that asks for a
+// new secret. Setting triggers where there were none (a newly written
+// config, or the first apply after an import) does not rotate: that would
+// replace a secret clients may be using without anyone changing a value.
+func rotationRequested(plan, state types.Map) bool {
+	if state.IsNull() || len(state.Elements()) == 0 {
+		return false
+	}
+	return !plan.Equal(state)
 }
 
 // expiresIn converts an RFC 3339 expiry to Arc's expires_in duration.

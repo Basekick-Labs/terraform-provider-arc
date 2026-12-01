@@ -152,6 +152,32 @@ resource "arc_token" "t" {
 	})
 }
 
+func TestAccTokenImportDoesNotRotate(t *testing.T) {
+	tok := name("tfacc-imp-")
+	withTriggers := providerBlock + fmt.Sprintf(`
+resource "arc_token" "t" {
+  name              = %q
+  permissions       = ["read"]
+  rotation_triggers = { v = "1" }
+}`, tok)
+	without := providerBlock + fmt.Sprintf(`
+resource "arc_token" "t" {
+  name        = %q
+  permissions = ["read"]
+}`, tok)
+	var secret string
+	resource.Test(t, resource.TestCase{
+		PreCheck:                 func() { preCheck(t) },
+		ProtoV6ProviderFactories: protoV6,
+		Steps: []resource.TestStep{
+			{Config: without, Check: captureAttr("arc_token.t", "value", &secret)},
+			// Adding triggers where there were none (as after an import)
+			// must not rotate the secret clients are using.
+			{Config: withTriggers, Check: checkAttrEquals("arc_token.t", "value", &secret)},
+		},
+	})
+}
+
 func TestAccTokenDuplicateName(t *testing.T) {
 	tok := name("tfacc-dup-")
 	resource.Test(t, resource.TestCase{
