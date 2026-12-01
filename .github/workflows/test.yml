@@ -98,9 +98,10 @@ jobs:
           go test -v -count=1 -timeout 15m ./internal/provider/
 
   acceptance-enterprise:
-    # Uses the license secret: never on pull requests, so a fork cannot reach it.
+    # Uses the license secret. GitHub gives secrets to pull requests from this
+    # repository's own branches, never to fork pull requests: those skip it.
     name: Acceptance (Arc Enterprise, licensed standalone with tiering)
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 20
