@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"slices"
@@ -252,10 +253,14 @@ func (r *tokenResource) findByName(ctx context.Context, name string, start *time
 		return false, nil
 	})
 	if client.IsPollTimeout(err) {
-		return nil, fmt.Errorf("no cluster token named %q appeared in GET /api/v1/auth/tokens", name)
+		return nil, fmt.Errorf("%w: no cluster token named %q appeared in GET /api/v1/auth/tokens", errTokenNotFound, name)
 	}
 	return found, err
 }
+
+// errTokenNotFound: the lookup ran and the token is not there. Any other
+// lookup error says nothing about whether the token exists.
+var errTokenNotFound = errors.New("token not found")
 
 func (r *tokenResource) fill(m *tokenModel, t *client.TokenInfo) {
 	m.ID = types.StringValue(strconv.FormatInt(t.ID, 10))
@@ -284,8 +289,13 @@ func (r *tokenResource) Read(ctx context.Context, req resource.ReadRequest, resp
 	if state.ID.IsNull() {
 		// A create that could not find its ID: find it by name now.
 		info, err := r.findByName(ctx, state.Name.ValueString(), nil)
-		if err != nil {
+		if errors.Is(err, errTokenNotFound) {
 			resp.State.RemoveResource(ctx)
+			return
+		}
+		if err != nil {
+			// Keep the state (and the secret in it): the token may exist.
+			errorDiag(&resp.Diagnostics, "Looking up the token by name failed", err)
 			return
 		}
 		state.ID = types.StringValue(strconv.FormatInt(info.ID, 10))
@@ -425,8 +435,12 @@ func (r *tokenResource) Delete(ctx context.Context, req resource.DeleteRequest, 
 	}
 	if state.ID.IsNull() {
 		info, err := r.findByName(ctx, state.Name.ValueString(), nil)
+		if errors.Is(err, errTokenNotFound) {
+			return // never created: nothing to delete
+		}
 		if err != nil {
-			return // never found: nothing to delete
+			errorDiag(&resp.Diagnostics, "Looking up the token by name failed; it was not deleted", err)
+			return
 		}
 		state.ID = types.StringValue(strconv.FormatInt(info.ID, 10))
 	}

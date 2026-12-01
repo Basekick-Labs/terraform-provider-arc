@@ -93,6 +93,19 @@ func (r *databaseResource) databaseNodeCheck(ctx context.Context, diags *diag.Di
 	}
 	cs := r.data.refreshCluster(ctx)
 	primary := cs.PrimaryWriter()
+	if primary == "" && !r.sharedHotStorage(ctx) {
+		// No designation reported (Arc 26.09 shows it only on the primary
+		// itself), but the data is on local disks: only the primary will do.
+		n, err := r.data.client.LocalNode(ctx)
+		if err == nil && n.WriterState == "primary" {
+			return true
+		}
+		diags.AddError("Not the primary writer",
+			fmt.Sprintf("This Arc cluster keeps data on each node's local storage, and node %q is not the primary writer "+
+				"(this Arc version does not report which node is). Databases are created on, and until they hold data only visible on, the primary writer. "+
+				"Point endpoint at the primary writer.", cs.LocalNodeID))
+		return false
+	}
 	if primary != "" && primary != cs.LocalNodeID {
 		diags.AddError("Not the primary writer",
 			fmt.Sprintf("This Arc cluster has a designated primary writer (%q), and the provider talks to node %q. "+
@@ -102,6 +115,16 @@ func (r *databaseResource) databaseNodeCheck(ctx context.Context, diags *diag.Di
 		return false
 	}
 	return true
+}
+
+// sharedHotStorage reports hot storage in an object store (S3, Azure, GCS),
+// where every node sees every database.
+func (r *databaseResource) sharedHotStorage(ctx context.Context) bool {
+	h, err := r.data.client.Health(ctx)
+	if err != nil || h.Storage == nil || h.Storage.Hot == nil {
+		return false
+	}
+	return h.Storage.Hot.Backend != "" && h.Storage.Hot.Backend != "local"
 }
 
 func (r *databaseResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
