@@ -98,9 +98,10 @@ jobs:
           go test -v -count=1 -timeout 15m ./internal/provider/
 
   acceptance-enterprise:
-    # Uses the license secret: never on pull requests, so a fork cannot reach it.
+    # Uses the license key secret. GitHub gives secrets to pull requests from
+    # this repository's own branches, never to fork pull requests: those skip it.
     name: Acceptance (Arc Enterprise, licensed standalone with tiering)
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -113,15 +114,11 @@ jobs:
       - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
         with:
           terraform_wrapper: false
-      - name: Write the license file
-        env:
-          ARC_LICENSE_FILE: ${{ secrets.ARC_LICENSE_FILE }}
-        run: |
-          if [ -z "$ARC_LICENSE_FILE" ]; then echo "::error::The ARC_LICENSE_FILE secret is not set"; exit 1; fi
-          umask 077
-          printf '%s' "$ARC_LICENSE_FILE" > "$RUNNER_TEMP/license.json"
       - name: Start SeaweedFS (cold tier) and Arc
+        env:
+          ARC_LICENSE_KEY: ${{ secrets.ARC_LICENSE_KEY }}
         run: |
+          if [ -z "$ARC_LICENSE_KEY" ]; then echo "::error::The ARC_LICENSE_KEY secret is not set"; exit 1; fi
           echo "ARC_TOKEN=$(openssl rand -hex 24)" >> "$GITHUB_ENV"
           source "$GITHUB_ENV"
           docker network create arcnet
@@ -129,9 +126,8 @@ jobs:
           for i in $(seq 1 60); do curl -s localhost:8333 >/dev/null && break; sleep 1; done
           AWS_ACCESS_KEY_ID=any AWS_SECRET_ACCESS_KEY=any AWS_DEFAULT_REGION=us-east-1 \
             aws --endpoint-url http://localhost:8333 s3 mb s3://arc-cold
-          chmod 644 "$RUNNER_TEMP/license.json"
           docker run -d --name arc --network arcnet -p 8000:8000 \
-            -v "$RUNNER_TEMP/license.json:/license.json:ro" -e ARC_LICENSE_FILE_PATH=/license.json \
+            -e ARC_LICENSE_KEY \
             -e ARC_AUTH_BOOTSTRAP_TOKEN="$ARC_TOKEN" -e ARC_DELETE_ENABLED=true -e ARC_TELEMETRY_ENABLED=false \
             -e ARC_GOVERNANCE_ENABLED=true \
             -e ARC_TIERED_STORAGE_ENABLED=true -e ARC_TIERED_STORAGE_COLD_ENABLED=true \
@@ -149,6 +145,3 @@ jobs:
           ARC_ACC_TIERING: '1'
           ARC_ENDPOINT: http://127.0.0.1:8000
         run: go test -v -count=1 -timeout 15m ./internal/provider/
-      - name: Remove the license file
-        if: always()
-        run: rm -f "$RUNNER_TEMP/license.json"
