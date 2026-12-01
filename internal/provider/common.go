@@ -77,16 +77,13 @@ func (b *base) needAuth(diags *diag.Diagnostics, what string) bool {
 // tables only (and Arc before 27.01.1 never makes retention, continuous
 // queries, governance or tiering cluster-wide).
 func (b *base) policyKindReady(ctx context.Context, kind, what string, diags *diag.Diagnostics) bool {
-	cs := b.data.cluster
+	cs := b.data.getCluster()
 	if !cs.IsCluster() {
 		return true
 	}
 	if !cs.PolicyKindSeeded(kind) {
 		// Re-read: adoption may have finished since configure.
-		if fresh, err := b.data.client.Cluster(ctx); err == nil {
-			b.data.cluster = fresh
-			cs = fresh
-		}
+		cs = b.data.refreshCluster(ctx)
 	}
 	if cs.PolicyKindSeeded(kind) {
 		return true
@@ -221,10 +218,13 @@ func parsePair(s string) (int64, int64, error) {
 }
 
 // createdSince reports whether an Arc created_at timestamp is no earlier
-// than start minus a skew allowance. Arc formats created_at as RFC 3339,
-// with or without fractional seconds. An unparsable value is accepted: the
-// name filter is the primary check.
-func createdSince(createdAt string, start time.Time) bool {
+// than start, as Arc's clock saw it: the offset between this host's clock
+// and Arc's is measured from the Date header at configure time. It is used
+// only to resolve a create whose outcome is unknown, so it must not match an
+// object someone else created moments before. Without a measured offset the
+// allowance is wider. An unparsable value is accepted: the name is the
+// primary check.
+func createdSince(c *client.Client, createdAt string, start time.Time) bool {
 	if createdAt == "" {
 		return true
 	}
@@ -232,7 +232,12 @@ func createdSince(createdAt string, start time.Time) bool {
 	if err != nil {
 		return true
 	}
-	return !t.Before(start.Add(-2 * time.Minute))
+	allowance := 2 * time.Minute
+	if off, ok := c.ServerClockOffset(); ok {
+		start = start.Add(off)
+		allowance = 5 * time.Second // the Date header has 1 s resolution
+	}
+	return !t.Before(start.Add(-allowance))
 }
 
 // confirmGone re-reads a resource that answered not-found, because a node

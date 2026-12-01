@@ -133,6 +133,9 @@ func (r *tokenResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanR
 		return
 	}
 	if !state.Enabled.IsNull() && !state.Enabled.ValueBool() {
+		// Terraform replaces only when the planned value differs from the
+		// prior one, so plan the replacement token as enabled.
+		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("enabled"), types.BoolValue(true))...)
 		resp.RequiresReplace = append(resp.RequiresReplace, path.Root("enabled"))
 		return
 	}
@@ -190,7 +193,7 @@ func (r *tokenResource) Create(ctx context.Context, req resource.CreateRequest, 
 		case client.IsAlreadyExists(err) && ambiguous, client.IsAmbiguous(err):
 			// It may exist, and Arc showed its secret to nobody: find it
 			// and rotate it to get a secret only this run knows.
-			info, ferr := r.findByName(ctx, in.Name, start)
+			info, ferr := r.findByName(ctx, in.Name, &start)
 			if ferr != nil {
 				ambiguousCreate(&resp.Diagnostics, "token", "GET /api/v1/auth/tokens", fmt.Errorf("%v; then: %v", err, ferr))
 				return
@@ -210,21 +213,29 @@ func (r *tokenResource) Create(ctx context.Context, req resource.CreateRequest, 
 	}
 	// The secret exists from here on: whatever happens next, keep it.
 	plan.Value = types.StringValue(secret)
-	info, err := r.findByName(ctx, in.Name, start)
+	// Names are unique in Arc, so after a definite success the name alone
+	// identifies the token (no clock comparison: Arc's clock may differ).
+	info, err := r.findByName(ctx, in.Name, nil)
 	if err != nil {
-		plan.ID = types.StringUnknown()
+		// Save what we have: the next run finds the ID by name (Read and
+		// Delete handle a null ID), and the secret is not lost.
+		plan.ID = types.StringNull()
+		plan.Enabled = types.BoolNull()
+		plan.CreatedAt = types.StringNull()
+		plan.NodeLocal = types.BoolNull()
+		resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
 		resp.Diagnostics.AddError("Token created, but finding its ID failed",
-			fmt.Sprintf("%v\n\nThe secret is saved in state, but the resource is incomplete. Import the token by its ID instead.", err))
+			fmt.Sprintf("%v\n\nThe token and its secret are saved in state without an ID; the next plan or apply looks the ID up by name.", err))
 		return
 	}
 	r.fill(&plan, info)
 	resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
 }
 
-// findByName finds a cluster token by name, created no earlier than start
-// (minus a clock-skew allowance), waiting for it to become visible. A
-// node-local token with the same name is never matched.
-func (r *tokenResource) findByName(ctx context.Context, name string, start time.Time) (*client.TokenInfo, error) {
+// findByName finds a cluster token by name, waiting for it to become
+// visible. With start set (resolving an unknown outcome), only a token
+// created since start counts. A node-local token is never matched.
+func (r *tokenResource) findByName(ctx context.Context, name string, start *time.Time) (*client.TokenInfo, error) {
 	var found *client.TokenInfo
 	err := r.data.client.Poll(ctx, func() (bool, error) {
 		list, err := r.data.client.ListTokens(ctx)
@@ -233,7 +244,7 @@ func (r *tokenResource) findByName(ctx context.Context, name string, start time.
 		}
 		for i := range list {
 			t := &list[i]
-			if t.Name == name && !t.NodeLocal && createdSince(t.CreatedAt, start) {
+			if t.Name == name && !t.NodeLocal && (start == nil || createdSince(r.data.client, t.CreatedAt, *start)) {
 				found = t
 				return true, nil
 			}
@@ -269,6 +280,15 @@ func (r *tokenResource) Read(ctx context.Context, req resource.ReadRequest, resp
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() || !r.ready(ctx, &resp.Diagnostics) || !r.needAuth(&resp.Diagnostics, "Tokens") {
 		return
+	}
+	if state.ID.IsNull() {
+		// A create that could not find its ID: find it by name now.
+		info, err := r.findByName(ctx, state.Name.ValueString(), nil)
+		if err != nil {
+			resp.State.RemoveResource(ctx)
+			return
+		}
+		state.ID = types.StringValue(strconv.FormatInt(info.ID, 10))
 	}
 	id, err := parseID(state.ID.ValueString())
 	if err != nil {
@@ -371,6 +391,11 @@ func (r *tokenResource) Update(ctx context.Context, req resource.UpdateRequest, 
 			return
 		}
 		plan.Value = types.StringValue(secret)
+		// The old secret no longer works: record the new one now, whatever
+		// the read below does.
+		saved := state
+		saved.Value = plan.Value
+		resp.Diagnostics.Append(resp.State.Set(ctx, saved)...)
 	}
 	// PATCH answers with a message only: read until the change shows.
 	want := plan
@@ -384,8 +409,7 @@ func (r *tokenResource) Update(ctx context.Context, req resource.UpdateRequest, 
 		return t.Name == want.Name.ValueString() && slices.Equal(normStrings(t.Permissions), newPerms), nil
 	})
 	if err != nil && !client.IsPollTimeout(err) {
-		errorDiag(&resp.Diagnostics, "Reading the token after the update failed", err)
-		return
+		resp.Diagnostics.AddWarning("Reading the token after the update failed", err.Error())
 	}
 	if got != nil {
 		r.fill(&plan, got)
@@ -398,6 +422,13 @@ func (r *tokenResource) Delete(ctx context.Context, req resource.DeleteRequest, 
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() || !r.ready(ctx, &resp.Diagnostics) || !r.needAuth(&resp.Diagnostics, "Tokens") {
 		return
+	}
+	if state.ID.IsNull() {
+		info, err := r.findByName(ctx, state.Name.ValueString(), nil)
+		if err != nil {
+			return // never found: nothing to delete
+		}
+		state.ID = types.StringValue(strconv.FormatInt(info.ID, 10))
 	}
 	id, err := parseID(state.ID.ValueString())
 	if err != nil {

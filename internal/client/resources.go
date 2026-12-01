@@ -40,7 +40,7 @@ func (c *Client) ListDatabases(ctx context.Context) ([]Database, error) {
 // DeleteDatabase deletes a database and all of its data. Arc refuses
 // without confirm=true.
 func (c *Client) DeleteDatabase(ctx context.Context, name string) error {
-	_, err := c.do(ctx, request{method: http.MethodDelete, path: "/api/v1/databases/" + pathEscape(name), query: url.Values{"confirm": {"true"}}, mutating: true}, nil)
+	_, err := c.do(ctx, request{method: http.MethodDelete, path: "/api/v1/databases/" + pathEscape(name), query: url.Values{"confirm": {"true"}}, mutating: true, long: true}, nil)
 	return err
 }
 

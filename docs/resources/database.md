@@ -35,14 +35,14 @@ resource "arc_database" "metrics" {
 ### Optional
 
 - `force_destroy` (Boolean) Allow `terraform destroy` (or a replacement) to delete the database and all of its data. Default `false`.
-- `timeouts` (Attributes) (see [below for nested schema](#nestedatt--timeouts))
+- `timeouts` (Block, Optional) (see [below for nested schema](#nestedblock--timeouts))
 
 ### Read-Only
 
 - `id` (String) The database name.
 - `measurement_count` (Number) Number of measurements in the database.
 
-<a id="nestedatt--timeouts"></a>
+<a id="nestedblock--timeouts"></a>
 ### Nested Schema for `timeouts`
 
 Optional:

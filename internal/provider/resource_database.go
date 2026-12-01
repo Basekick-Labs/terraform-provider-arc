@@ -77,7 +77,9 @@ func (r *databaseResource) Schema(ctx context.Context, _ resource.SchemaRequest,
 				Computed:            true,
 				MarkdownDescription: "Number of measurements in the database.",
 			},
-			"timeouts": timeouts.Attributes(ctx, timeouts.Opts{Delete: true}),
+		},
+		Blocks: map[string]schema.Block{
+			"timeouts": timeouts.Block(ctx, timeouts.Opts{Delete: true}),
 		},
 	}
 }
@@ -86,18 +88,16 @@ func (r *databaseResource) Schema(ctx context.Context, _ resource.SchemaRequest,
 // every database: on a local-storage cluster, a database with no data yet
 // exists only on the primary writer.
 func (r *databaseResource) databaseNodeCheck(ctx context.Context, diags *diag.Diagnostics) bool {
-	cs := r.data.cluster
-	if !cs.IsCluster() {
+	if !r.data.getCluster().IsCluster() {
 		return true
 	}
-	if fresh, err := r.data.client.Cluster(ctx); err == nil {
-		r.data.cluster, cs = fresh, fresh
-	}
-	if cs.PrimaryWriterID != "" && cs.PrimaryWriterID != cs.LocalNodeID {
+	cs := r.data.refreshCluster(ctx)
+	primary := cs.PrimaryWriter()
+	if primary != "" && primary != cs.LocalNodeID {
 		diags.AddError("Not the primary writer",
 			fmt.Sprintf("This is a local-storage Arc cluster and the provider talks to node %q, but the primary writer is %q. "+
 				"Databases are created on, and until they hold data only visible on, the primary writer. Point endpoint at the primary writer.",
-				cs.LocalNodeID, cs.PrimaryWriterID))
+				cs.LocalNodeID, primary))
 		return false
 	}
 	return true
@@ -128,7 +128,9 @@ func (r *databaseResource) Create(ctx context.Context, req resource.CreateReques
 		case client.IsAlreadyExists(err) && ambiguous:
 			err = nil
 		case client.IsAmbiguous(err):
-			ambiguousCreate(&resp.Diagnostics, "database", "GET /api/v1/databases/"+name, err)
+			resp.Diagnostics.AddError("Outcome of the database create is unknown",
+				fmt.Sprintf("Arc did not answer three create attempts clearly (%v). Check GET /api/v1/databases/%s: "+
+					"if the database exists, import it (terraform import arc_database.<name> %s); otherwise re-run apply.", err, name, name))
 			return
 		case client.IsAlreadyExists(err):
 			existsError(&resp.Diagnostics, "Database "+name, fmt.Sprintf("terraform import arc_database.<name> %s", name), err)
@@ -248,6 +250,7 @@ func (r *databaseResource) Delete(ctx context.Context, req resource.DeleteReques
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	ambiguous := false
+	ambiguousRuns := 0
 	for {
 		err := c.DeleteDatabase(ctx, name)
 		switch {
@@ -257,13 +260,19 @@ func (r *databaseResource) Delete(ctx context.Context, req resource.DeleteReques
 			// Gone: either before we started, or by our own earlier attempt.
 			return
 		case client.IsAmbiguous(err):
+			// The delete may have run partly; a retry finishes it or finds
+			// it gone. A failure that repeats is a real one: report it.
 			ambiguous = true
+			if ambiguousRuns++; ambiguousRuns >= 3 {
+				errorDiag(&resp.Diagnostics, "Deleting the database failed", err)
+				return
+			}
 		case client.IsPreCommitRefusal(apiErr(err)):
 			// do() already retried for the consistency timeout; keep going
 			// within the delete timeout (a tier scan can hold the lifecycle).
 		default:
 			if s := strings.ToLower(err.Error()); strings.Contains(s, "not primary writer") {
-				leader := r.data.cluster.LeaderID()
+				leader := r.data.getCluster().LeaderID()
 				resp.Diagnostics.AddError("This node cannot delete databases",
 					fmt.Sprintf("Arc deletes a database only on the primary writer (the Raft leader writer on a shared-storage cluster; currently %q), "+
 						"and this Arc does not forward the delete. Point endpoint at that node to destroy databases. Arc said: %v", leader, err))

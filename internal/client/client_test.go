@@ -5,13 +5,12 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 )
 
-func newTestClient(t *testing.T, h http.HandlerFunc) (*Client, *httptest.Server) {
+func newTestClient(t *testing.T, h http.HandlerFunc) *Client {
 	t.Helper()
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
@@ -19,14 +18,11 @@ func newTestClient(t *testing.T, h http.HandlerFunc) (*Client, *httptest.Server)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return c, srv
+	return c
 }
 
-func answer(status int, body string, hdr ...string) http.HandlerFunc {
+func answer(status int, body string) http.HandlerFunc {
 	return func(w http.ResponseWriter, _ *http.Request) {
-		for i := 0; i+1 < len(hdr); i += 2 {
-			w.Header().Set(hdr[i], hdr[i+1])
-		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(status)
 		_, _ = w.Write([]byte(body))
@@ -57,7 +53,7 @@ func TestClassification(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			c, _ := newTestClient(t, answer(tc.status, tc.body))
+			c := newTestClient(t, answer(tc.status, tc.body))
 			_, err := c.do(context.Background(), request{method: http.MethodGet, path: "/x", noRetry: true}, nil)
 			if err == nil {
 				t.Fatal("want an error")
@@ -98,7 +94,7 @@ func TestMutating5xxIsAmbiguousUnlessPreCommitOrWrongNode(t *testing.T) {
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			c, _ := newTestClient(t, answer(tc.status, tc.body))
+			c := newTestClient(t, answer(tc.status, tc.body))
 			_, err := c.do(context.Background(), request{method: http.MethodPost, path: "/x", mutating: true, noRetry: true}, nil)
 			if got := IsAmbiguous(err); got != tc.ambiguous {
 				t.Fatalf("IsAmbiguous = %v (%v)", got, err)
@@ -109,7 +105,7 @@ func TestMutating5xxIsAmbiguousUnlessPreCommitOrWrongNode(t *testing.T) {
 
 func TestPreCommitRefusalIsRetriedUntilItClears(t *testing.T) {
 	var n atomic.Int32
-	c, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 		if n.Add(1) < 3 {
 			answer(503, `{"error":"retention policies are being adopted by the cluster; retry in a few seconds"}`)(w, r)
 			return
@@ -127,7 +123,7 @@ func TestPreCommitRefusalIsRetriedUntilItClears(t *testing.T) {
 
 func TestAmbiguousIsNotRetried(t *testing.T) {
 	var n atomic.Int32
-	c, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 		n.Add(1)
 		answer(500, `{"error":"failed to create token"}`)(w, r)
 	})
@@ -141,7 +137,7 @@ func TestAmbiguousIsNotRetried(t *testing.T) {
 }
 
 func TestRetention202MeansLookUp(t *testing.T) {
-	c, _ := newTestClient(t, answer(202, `{"message":"Retention policy created; this node has not applied it yet, list the policies to see it"}`))
+	c := newTestClient(t, answer(202, `{"message":"Retention policy created; this node has not applied it yet, list the policies to see it"}`))
 	p, err := c.CreateRetentionPolicy(context.Background(), RetentionPolicyInput{Name: "p"})
 	if err != nil || p != nil {
 		t.Fatalf("want (nil, nil) so the caller looks the policy up; got %+v, %v", p, err)
@@ -156,7 +152,7 @@ func TestRedirectIsNotFollowed(t *testing.T) {
 		}
 	}))
 	defer other.Close()
-	c, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, other.URL+"/steal", http.StatusTemporaryRedirect)
 	})
 	_, err := c.do(context.Background(), request{method: http.MethodGet, path: "/x", noRetry: true}, nil)
@@ -169,26 +165,31 @@ func TestRedirectIsNotFollowed(t *testing.T) {
 }
 
 func TestBearerTokenAndPathEscaping(t *testing.T) {
-	c, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer secret-token" {
 			t.Errorf("auth header %q", r.Header.Get("Authorization"))
 		}
-		if r.URL.RawPath != "" && !strings.Contains(r.URL.RawPath, "a%2Fb") {
-			t.Errorf("path not escaped: %q", r.URL.RawPath)
+		if got := r.URL.EscapedPath(); got != "/base/api/v1/databases/a%2Fb" {
+			t.Errorf("escaped path %q", got)
 		}
 		if r.URL.Query().Get("confirm") != "true" {
 			t.Errorf("confirm missing: %q", r.URL.RawQuery)
 		}
 		answer(200, `{}`)(w, r)
 	})
-	if err := c.DeleteDatabase(context.Background(), "a/b"); err != nil {
+	// A base path is kept, and a name is escaped exactly once.
+	c2, err := New(Config{Endpoint: c.Endpoint() + "/base", Token: "secret-token"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c2.DeleteDatabase(context.Background(), "a/b"); err != nil {
 		t.Fatal(err)
 	}
 }
 
 func TestPinDetectsAnotherNode(t *testing.T) {
 	var n atomic.Int32
-	c, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 		id := "w1"
 		if n.Add(1)%2 == 0 {
 			id = "w2"
@@ -204,7 +205,7 @@ func TestPinDetectsAnotherNode(t *testing.T) {
 }
 
 func TestPolicyKindSeeded(t *testing.T) {
-	c, _ := newTestClient(t, answer(200, `{"enabled":true,"mode":"cluster","local_node_id":"w1",
+	c := newTestClient(t, answer(200, `{"enabled":true,"mode":"cluster","local_node_id":"w1",
 		"cluster_policies":{"enabled":true,"kinds":{"retention":{"seeded":true},"cq":{"seeded":false}}}}`))
 	cs, err := c.Cluster(context.Background())
 	if err != nil {
@@ -213,9 +214,29 @@ func TestPolicyKindSeeded(t *testing.T) {
 	if !cs.IsCluster() || !cs.PolicyKindSeeded("retention") || cs.PolicyKindSeeded("cq") || cs.PolicyKindSeeded("tiering") {
 		t.Fatalf("unexpected: %+v", cs.ClusterPolicies)
 	}
-	c2, _ := newTestClient(t, answer(200, `{"enabled":true,"mode":"cluster","local_node_id":"w1"}`))
+	c2 := newTestClient(t, answer(200, `{"enabled":true,"mode":"cluster","local_node_id":"w1"}`))
 	cs2, _ := c2.Cluster(context.Background())
 	if cs2.PolicyKindSeeded("retention") {
 		t.Fatal("a cluster without cluster_policies (Arc 26.09) has no cluster-wide retention")
+	}
+}
+
+func TestPrimaryWriterFallsBackToWriterState(t *testing.T) {
+	// Arc 26.09 has no primary_writer_id in /api/v1/cluster; the node list
+	// marks the primary instead.
+	c := newTestClient(t, answer(200, `{"enabled":true,"mode":"cluster","local_node_id":"w2",
+		"nodes":[{"id":"w1","role":"writer","writer_state":"primary"},{"id":"w2","role":"writer","writer_state":"standby"}]}`))
+	cs, err := c.Cluster(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cs.PrimaryWriter(); got != "w1" {
+		t.Fatalf("PrimaryWriter = %q, want w1", got)
+	}
+	c2 := newTestClient(t, answer(200, `{"enabled":true,"mode":"cluster","local_node_id":"w2","primary_writer_id":"w3",
+		"nodes":[{"id":"w1","role":"writer","writer_state":"primary"}]}`))
+	cs2, _ := c2.Cluster(context.Background())
+	if got := cs2.PrimaryWriter(); got != "w3" {
+		t.Fatalf("primary_writer_id must win, got %q", got)
 	}
 }

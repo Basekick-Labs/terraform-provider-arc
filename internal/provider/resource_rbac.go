@@ -100,9 +100,11 @@ func (r *orgResource) Create(ctx context.Context, req resource.CreateRequest, re
 	in := client.OrgInput{Name: plan.Name.ValueString(), Description: plan.Description.ValueString()}
 	o := createByName(&resp.Diagnostics, "organization", "terraform import arc_organization.<name> <id>",
 		func() (*client.Organization, error) { return c.CreateOrganization(ctx, in) },
-		func(start time.Time) (*client.Organization, error) {
+		func(since *time.Time) (*client.Organization, error) {
 			return pollFind(ctx, c, func() ([]client.Organization, error) { return c.ListOrganizations(ctx) },
-				func(o *client.Organization) bool { return o.Name == in.Name && createdSince(o.CreatedAt, start) })
+				func(o *client.Organization) bool {
+					return o.Name == in.Name && (since == nil || createdSince(c, o.CreatedAt, *since))
+				})
 		})
 	if o == nil {
 		return
@@ -266,9 +268,11 @@ func (r *teamResource) Create(ctx context.Context, req resource.CreateRequest, r
 	in := client.OrgInput{Name: plan.Name.ValueString(), Description: plan.Description.ValueString()}
 	t := createByName(&resp.Diagnostics, "team", "terraform import arc_team.<name> <id>",
 		func() (*client.Team, error) { return c.CreateTeam(ctx, org, in) },
-		func(start time.Time) (*client.Team, error) {
+		func(since *time.Time) (*client.Team, error) {
 			return pollFind(ctx, c, func() ([]client.Team, error) { return c.ListTeams(ctx, org) },
-				func(t *client.Team) bool { return t.Name == in.Name && createdSince(t.CreatedAt, start) })
+				func(t *client.Team) bool {
+					return t.Name == in.Name && (since == nil || createdSince(c, t.CreatedAt, *since))
+				})
 		})
 	if t == nil {
 		return
