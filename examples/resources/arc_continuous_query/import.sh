@@ -1,0 +1,1 @@
+terraform import arc_continuous_query.cpu_hourly 3

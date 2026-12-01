@@ -1,0 +1,50 @@
+---
+page_title: "Provider: Arc"
+description: |-
+  Configure a running Arc over its HTTP API: databases, tokens, retention policies, continuous queries, and on Arc Enterprise RBAC, tiering and query governance.
+---
+
+# Arc provider
+
+The Arc provider configures a running [Arc](https://basekick.net) server over its HTTP API. It manages databases, API tokens, retention policies and continuous queries on any Arc. On Arc Enterprise it also manages RBAC, tiered-storage policies and query governance. It does not deploy Arc itself: use the Helm chart, packages or images for that.
+
+It works with Arc standalone and with both Arc Enterprise cluster patterns: shared object storage, and local storage with peer replication.
+
+## Example usage
+
+{{ tffile "examples/provider/provider.tf" }}
+
+## Which node to point at
+
+The provider talks to **one Arc node** for the whole run.
+
+Cluster nodes apply each other's changes with a short lag. If a write lands on one node and the next read lands on another, Terraform can see a resource as missing, or see stale values. The provider checks that every request reaches the node it was configured against, and stops if it does not.
+
+| Deployment | `endpoint` |
+|---|---|
+| Standalone | the node |
+| Cluster, shared object storage | one node's own address, preferably a writer. Destroying an `arc_database` must go through the Raft leader writer (`data.arc_server.leader_id`). |
+| Cluster, local storage | the **primary writer** (`data.arc_server.primary_writer_id`). A database with no data yet exists only there. |
+
+Do not use a load balancer that spreads requests across nodes.
+
+## Versions
+
+| Arc | Supported |
+|---|---|
+| 26.09.4 and later, standalone | every resource |
+| 26.09.x cluster | tokens, RBAC and databases. Retention policies, continuous queries, governance and tiering policies live in each node's own tables on these releases, so the provider refuses them. |
+| 27.01.1 and later, cluster | every resource, once the cluster has adopted the policy kind (`data.arc_server.seeded_policy_kinds`) |
+
+## Secrets in state
+
+`arc_token.value` holds the token's secret. Arc shows a secret only when the token is created or rotated, so it has to live in Terraform state. Use a state backend that encrypts at rest, and restrict who can read it.
+
+## Outcomes the provider resolves for you
+
+A cluster can commit a write and still answer with an error, for example when the acknowledgement from the leader is lost. In that case the provider does not blindly retry, because a retry could create a duplicate:
+
+- **Resources with a unique name** (tokens, retention policies, continuous queries, organizations, teams): the provider looks the object up by name and adopts it. For a token it then rotates the secret, because the original secret was never received.
+- **Roles and measurement permissions**: Arc does not keep these unique, so the provider stops and tells you what to check.
+
+{{ .SchemaMarkdown | trimspace }}
